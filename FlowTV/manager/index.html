@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>流光 TV · 片源管理</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#eef5ff;background:#081320;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1260px;margin:auto;padding:24px 4vw}header,.line,.actions,.tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.line{justify-content:space-between}header{padding-bottom:22px;border-bottom:1px solid #284054}b{font-size:20px;color:#6cedce}h1{font-size:28px;margin:30px 0 22px}h2{font-size:19px;margin:0}small,span,p{color:#adc2d5}p{margin:8px 0 18px}section{min-width:0}article{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(340px,1fr);gap:38px}aside{align-self:start;background:#112438;border-radius:16px;padding:24px;position:sticky;top:20px}button,select,input,textarea{font:inherit;color:inherit;border:1px solid #354d63;background:#0b1a2a;border-radius:8px;padding:9px 13px}button{cursor:pointer}button:hover,button:focus-visible{border-color:#6cedce}button:disabled{opacity:.45;cursor:default}.primary{background:#69edcf;color:#081320;font-weight:650}textarea{resize:vertical;width:100%;min-height:208px;font:14px/1.7 monospace;margin:10px 0}input[type=checkbox]{accent-color:#69edcf}#find{flex:1;min-width:130px}#rows>div{padding:16px 0;border-bottom:1px solid #253a4d;display:flex;align-items:center;gap:8px}#rows div div{flex:1;overflow-wrap:anywhere}#rows button{font-size:13px;padding:6px 10px;background:transparent}#rows .del{color:#ffa99f}strong,small{display:block}strong{font-size:16px}small{margin-top:4px}.actions{justify-content:flex-end;margin-top:20px}output{display:block;white-space:pre-wrap;color:#6cedce;margin-top:14px}.warn{color:#ffb4a6}#state.ok{color:#69edcf}#notice:empty{display:none}#notice{border-left:3px solid #ffb4a6;padding:8px 12px;background:#31252d}#stats{margin-bottom:15px}label{cursor:pointer}@media(max-width:830px){article{display:flex;flex-direction:column-reverse}aside{width:100%;position:static}main{padding:20px}}
+</style>
+<main><header><b>流光 TV</b><div class="tools"><span id="state">正在连接电视…</span><button id="refresh">刷新</button></div></header>
+<h1>片源管理</h1><p id="notice" class="warn" role="alert"></p>
+<article><section><div id="stats"></div><div class="tools"><input type="search" placeholder="搜索片源名称" id="find" aria-label="搜索片源"><select id="filter" aria-label="筛选类型"><option value="">全部类型</option><option>Xtream</option><option>M3U</option></select></div><div id="rows"></div></section>
+<aside><h2>批量添加</h2><p>每行一个链接。电视可继续播放，已有账号不会被覆盖。</p>
+<div class="line"><select id="mode" aria-label="导入类型"><option value="auto">自动识别</option><option value="xtream">Xtream</option><option value="m3u">M3U</option></select><span id="total">0 / 200</span></div>
+<textarea id="links" aria-label="片源链接" spellcheck="false" autocomplete="off" placeholder="https://example.com/get.php?username=user&amp;password=pass&#10;https://example.com/live.m3u"></textarea>
+<label><input id="http" type="checkbox"> 允许片源使用 HTTP 明文连接</label>
+<output id="result" role="status"></output><div class="actions"><button id="check">检查链接</button><button class="primary" id="add" disabled>添加到电视</button></div>
+<small>get.php 与 player_api.php 按 Xtream 识别，其他网址按 M3U 处理。检查只验证格式和重复项，不测试播放。</small></aside></article></main>
+<script nonce="__NONCE__">
+const $=id=>document.getElementById(id)
+let items=[],busy=false,online=false,valid=false
+function show(){
+ const filtered=items.filter(i=>(!$('filter').value||i.type===$('filter').value)&&i.name.toLowerCase().includes($('find').value.toLowerCase()))
+ $('stats').textContent='共 '+items.length+' 个片源　·　Xtream '+items.filter(i=>i.type==='Xtream').length+'　·　M3U '+items.filter(i=>i.type==='M3U').length
+ $('rows').replaceChildren()
+ for(const s of filtered){
+  const row=document.createElement('div')
+  row.innerHTML='<div><strong></strong><small></small></div><button>改名</button><button class="del">移除</button>'
+  row.querySelector('strong').textContent=s.name
+  row.querySelector('small').textContent=[s.type,s.playing?'正在播放':s.active?'当前片源':'',s.expiry].filter(Boolean).join('   ·   ')
+  row.children[1].onclick=()=>{const name=prompt('片源名称',s.name)?.trim();if(name&&name!==s.name)request({action:'rename',id:s.id,name})}
+  row.children[2].disabled=s.active||s.playing
+  row.children[2].onclick=()=>{if(confirm('从电视移除「'+s.name+'」？不会清除观看历史和收藏。'))request({action:'remove',id:s.id,confirm:true})}
+  $('rows').append(row)
+ }
+ if(!filtered.length)$('rows').textContent=online?'没有匹配的片源':'等待电视连接'
+}
+function reset(){valid=false;$('add').disabled=true;$('result').textContent='';$('total').textContent=$('links').value.split(/\r?\n/).filter(s=>s.trim()).length+' / 200'}
+async function request(data){
+ if(busy)return
+ busy=true
+ const batch=['add','check'].includes(data.action)
+ for(const id of ['check','links','mode','http','refresh','add'])$(id).disabled=true
+ try{
+  const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Flow':'__NONCE__'},body:JSON.stringify(data)})
+  const res=await r.json()
+  online=r.ok
+  if(!online)items=[]
+  if(res.sources)items=res.sources
+  $('notice').textContent=res.error||''
+  if(res.error){valid=false;return}
+  if(batch){
+    const done=data.action==='add'
+    valid=!done&&res.added>0
+    if(done){$('links').value=data.links.split(/\r?\n/).filter((x,i)=>res.invalid.includes(i+1)).join('\n');reset()}
+    $('result').textContent=(done?'已新增 ':'可新增 ')+res.added+' 条，重复 '+res.duplicates+' 条，无效 '+res.invalid.length+' 条'+(res.invalid.length?'\n原始行号 '+res.invalid.join('、'):'')
+  }
+ }catch{online=false;valid=false;items=[];$('notice').textContent='电脑服务已停止，请重新打开流光 TV 管理工具。'}
+ finally{
+  busy=false
+  $('state').textContent=online?'●  Chromecast 已连接':'○  等待连接'
+  $('state').className=online?'ok':''
+  for(const id of ['links','mode','http','refresh'])$(id).disabled=false
+  $('check').disabled=!online;$('add').disabled=!valid||!online
+  show()
+ }
+}
+$('find').oninput=$('filter').onchange=show
+$('refresh').onclick=()=>request({action:'list'})
+$('mode').onchange=$('links').oninput=$('http').onchange=reset
+for(const action of ['add','check'])$(action).onclick=()=>{
+ const count=$('links').value.split(/\r?\n/).filter(s=>s.trim()).length
+ if(count<1||count>200){$('result').textContent='每批请输入 1 至 200 行';return}
+ request({action,links:$('links').value,mode:$('mode').value,http:$('http').checked})
+}
+$('refresh').click()
+setInterval(()=>{if(!online&&!document.hidden&&!busy)$('refresh').click()},8000)
+</script></html>
